@@ -1,6 +1,6 @@
 Package {
     name: "blood_ldap_runner"
-    version: "0.1.0"
+    version: "0.1.1"
     entry: "blood_ldap_runner.main"
     deps: [
         Dep {

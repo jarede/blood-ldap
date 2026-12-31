@@ -17,7 +17,7 @@ Unofficial native [OpenLDAP](https://www.openldap.org/) (`libldap`) LDAPv3 clien
 
 ## Prerequisites
 
-- [Blood](https://github.com/anomalyco/blood) `>= 0.0.28`
+- [Blood](https://github.com/anomalyco/blood) `>= 0.0.29`
 - A C11 compiler (Xcode Command Line Tools on macOS, Clang/GCC on Linux)
 - OpenLDAP runtime library (`libldap`) installed on the host at runtime:
   - RHEL / Rocky / AlmaLinux: `openldap`
@@ -31,7 +31,7 @@ You can override the shared library path with `BLOOD_LDAP_LIB_PATH` or pass it e
 Add `blood-ldap` from a Git tag (with `--name blood_ldap`, `--caps=Stdio`, and `--allow-ffi`):
 
 ```sh
-blood pkg add --name blood_ldap --caps=Stdio --allow-ffi github:jarede/blood-ldap@v0.1.0
+blood pkg add --name blood_ldap --caps=Stdio --allow-ffi github:jarede/blood-ldap@v0.1.1
 ```
 
 `--name blood_ldap` is required because Blood cannot infer an underscore package name from the hyphenated `blood-ldap` repository URL.

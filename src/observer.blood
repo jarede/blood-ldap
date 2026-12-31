@@ -47,11 +47,11 @@ pub service LdapObserver {
 }
 
 pub layer LdapObserver.Noop: LdapObserver {
-    pub fn on_event(_ev: LdapEvent) {}
+    fn on_event(_ev: LdapEvent) {}
 }
 
 pub layer LdapObserver.StderrLog: LdapObserver needs { std.sys.Stdio } {
-    pub fn on_event(ev: LdapEvent) {
+    fn on_event(ev: LdapEvent) {
         std.sys.Stdio.eprintln(ev.log_line())
     }
 }

@@ -1,7 +1,7 @@
 namespace blood_ldap
 
 priv layer LdapObserver.Capture(log: view std.sync.Mutex<Vec<LdapEvent>>): LdapObserver {
-    pub fn on_event(ev: LdapEvent) {
+    fn on_event(ev: LdapEvent) {
         log.with { mut events => events.push(ev.clone()) }
     }
 }
