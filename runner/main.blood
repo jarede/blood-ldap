@@ -1,0 +1,97 @@
+namespace blood_ldap_runner
+
+priv fn env_or_default(key: str, fallback: str) -> str needs { std.sys.Env } {
+    match std.sys.Env.var(key) {
+        .Some(v) => if v.len() > 0u64 { v } else { fallback.clone() },
+        .None => fallback.clone(),
+    }
+}
+
+priv fn println(msg: str) needs { std.sys.Stdio } {
+    try {
+        let _ = std.sys.Stdio.write_out("$msg\n")?
+    } catch {
+        _ => (),
+    }
+}
+
+priv fn parse_tls_verify(s: str) -> blood_ldap.TlsVerify {
+    let lower = blood_ldap.ascii_lower(s)
+    if lower == "allow" {
+        .Allow
+    } else if lower == "never" {
+        .Never
+    } else {
+        .Demand
+    }
+}
+
+priv fn parse_bool(s: str) -> bool {
+    let lower = blood_ldap.ascii_lower(s)
+    lower == "1" || lower == "true" || lower == "yes"
+}
+
+fn run_smoke() needs {
+    std.sys.Env,
+    std.sys.Stdio,
+    blood_ldap.LdapSys,
+    blood_ldap.LdapObserver,
+} fails { blood_ldap.LdapError } {
+    let lib_path = env_or_default("BLOOD_LDAP_LIB_PATH", "")
+    let uri = env_or_default("LDAP_URI", "ldap://localhost:389")
+    let bind_dn = env_or_default("LDAP_BIND_DN", "")
+    let bind_pw = env_or_default("LDAP_BIND_PASSWORD", "")
+    let base_dn = env_or_default("LDAP_BASE_DN", "")
+    let filter = env_or_default("LDAP_FILTER", "(objectClass=*)")
+    let starttls = parse_bool(env_or_default("LDAP_STARTTLS", "0"))
+    let tls_verify = parse_tls_verify(env_or_default("LDAP_TLS_VERIFY", "demand"))
+    let ca_cert = env_or_default("LDAP_CA_CERT_FILE", "")
+
+    let ctx = blood_ldap.Context.create(lib_path)?
+    defer ctx.destroy()
+    let loaded = ctx.lib_path()?
+    println("Loaded libldap: $loaded")
+
+    let cfg = blood_ldap.ConnConfig.new(uri)
+        .with_tls_verify(tls_verify)
+        .with_ca_cert_file(ca_cert)
+        .with_label("smoke")
+    let conn = ctx.open(cfg)?
+    defer conn.unbind()
+
+    if starttls {
+        conn.start_tls()?
+    }
+    if bind_dn.len() > 0u64 && bind_pw.len() > 0u64 {
+        conn.bind_simple(bind_dn, bind_pw)?
+        println("Bind succeeded.")
+    } else {
+        println("Skipping bind (LDAP_BIND_DN or LDAP_BIND_PASSWORD not set).")
+    }
+
+    if base_dn.len() > 0u64 {
+        let req = blood_ldap.SearchRequest.new(base_dn, filter)
+            .with_scope(.Subtree)
+            .with_size_limit(10u32)
+            .with_label("smoke")
+        let entries = conn.search(req)?
+        println("Search returned ${entries.len()} entry(ies).")
+        for entry in entries {
+            println("  dn: ${entry.dn}")
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, blood_ldap.LdapSys, blood_ldap.LdapObserver.StderrLog } {
+        try {
+            run_smoke()?
+            0u8
+        } catch {
+            err => {
+                std.sys.Stdio.eprintln("error: ${err.format()}")
+                1u8
+            },
+        }
+    }
+}

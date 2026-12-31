@@ -1,0 +1,10 @@
+.env
+.env.*
+!.env.example
+build/
+.blood/
+*.o
+*.a
+*.so
+*.dylib
+.DS_Store

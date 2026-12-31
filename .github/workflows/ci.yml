@@ -1,0 +1,27 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  c-shim-and-hygiene:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Compile C shim
+        run: |
+          cc -std=c11 -O2 -Wall -Wextra -Wno-unused-parameter \
+            -Icsrc -c csrc/blood_ldap.c -o /tmp/blood_ldap.o
+
+      - name: Compile offline fake harness
+        run: |
+          cc -std=c11 -O2 -Wall -Wextra -Wno-unused-parameter \
+            -Icsrc -c tests/offline/fake_ldap.c -o /tmp/fake_ldap.o
+
+      - name: Repository hygiene checks
+        run: |
+          ! git ls-files | grep -E '(^|/)\.env$|\.(pem|key)$'
+          git ls-files

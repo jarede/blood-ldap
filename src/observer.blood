@@ -1,0 +1,80 @@
+namespace blood_ldap
+
+@derive(std.Eq, std.Show)
+pub struct LdapEvent {
+    pub op: str,
+    pub label: str,
+    pub duration_ns: u64,
+    pub entries_returned: u64,
+    pub ldap_code: i32,
+    /// Client-side failures have no RFC 4511 result code, so `ldap_code` can be 0 on failure.
+    pub failed: bool = false,
+    /// Wall clock at the start of the operation, in nanoseconds since the Unix epoch.
+    pub started_unix_ns: u64 = 0u64,
+}
+
+@derive(std.Copy)
+priv struct OpSpan {
+    started_unix_ns: u64,
+    started_ns: u64,
+}
+
+priv fn start_span() -> OpSpan needs { LdapSys } {
+    OpSpan { started_unix_ns: LdapSys.unix_now_ns(), started_ns: LdapSys.now_ns() }
+}
+
+priv fn emit_op(
+    op: str,
+    label: str,
+    span: OpSpan,
+    entries_returned: u64,
+    failure_code: Option<i32>,
+) needs { LdapSys, LdapObserver } {
+    let duration_ns = LdapSys.now_ns() - span.started_ns
+    LdapObserver.on_event(LdapEvent {
+        op: op.clone(),
+        label: label.clone(),
+        duration_ns,
+        entries_returned,
+        ldap_code: failure_code ?? 0i32,
+        failed: failure_code is .Some(_),
+        started_unix_ns: span.started_unix_ns,
+    })
+}
+
+pub service LdapObserver {
+    pub fn on_event(ev: LdapEvent);
+}
+
+pub layer LdapObserver.Noop: LdapObserver {
+    pub fn on_event(_ev: LdapEvent) {}
+}
+
+pub layer LdapObserver.StderrLog: LdapObserver needs { std.sys.Stdio } {
+    pub fn on_event(ev: LdapEvent) {
+        std.sys.Stdio.eprintln(ev.log_line())
+    }
+}
+
+pub fn LdapEvent.log_line(ev: LdapEvent) -> str {
+    let ms = ev.duration_ns.to_f64() / 1000000.0
+    let line = "ldap op=${ev.op}"
+    if ev.label.len() > 0u64 {
+        line.push(" label=${ev.label}")
+    }
+    line.push(" dur_ms=$ms entries=${ev.entries_returned} ldap_code=${ev.ldap_code}")
+    line.push(" failed=${ev.failed} started_unix_ns=${ev.started_unix_ns}")
+    line
+}
+
+test "LdapEvent log_line omits empty label and formats fields" {
+    let ev = LdapEvent {
+        op: "bind_simple",
+        label: "",
+        duration_ns: 2500000u64,
+        entries_returned: 0u64,
+        ldap_code: 0i32,
+    }
+    assert !ev.failed
+    assert ev.log_line() == "ldap op=bind_simple dur_ms=2.5 entries=0 ldap_code=0 failed=false started_unix_ns=0"
+}

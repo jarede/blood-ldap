@@ -1,0 +1,579 @@
+namespace blood_ldap
+
+priv const ERR_BUF_CAP: u64 = 1024u64
+priv const SMALL_BUF_CAP: u64 = 256u64
+
+@derive(std.Eq, std.Show)
+pub struct LdapError {
+    pub op: str,
+    pub label: str,
+    pub ldap_code: i32,
+    pub message: str,
+}
+
+pub fn LdapError.new(op: str, message: str) -> LdapError {
+    LdapError { op: op.clone(), label: "", ldap_code: 0i32, message: message.clone() }
+}
+
+pub fn LdapError.with_code(op: str, label: str, ldap_code: i32, message: str) -> LdapError {
+    LdapError { op: op.clone(), label: label.clone(), ldap_code, message: message.clone() }
+}
+
+pub fn LdapError.format(err: LdapError) -> str {
+    let prefix = if err.label.len() > 0u64 {
+        "${err.op}[${err.label}]"
+    } else {
+        err.op.clone()
+    }
+    if err.ldap_code != 0i32 {
+        "$prefix (LDAP ${err.ldap_code}): ${err.message}"
+    } else {
+        "$prefix: ${err.message}"
+    }
+}
+
+/// RFC 4511 invalidCredentials (49).
+pub fn LdapError.is_invalid_credentials(err: LdapError) -> bool {
+    err.ldap_code == 49i32
+}
+
+/// RFC 4511 noSuchObject (32).
+pub fn LdapError.is_no_such_object(err: LdapError) -> bool {
+    err.ldap_code == 32i32
+}
+
+/// OpenLDAP serverDown (-1) or unavailable (52).
+pub fn LdapError.is_server_down(err: LdapError) -> bool {
+    err.ldap_code == -1i32 || err.ldap_code == 52i32
+}
+
+/// OpenLDAP timeout (-5) or timeLimitExceeded (3).
+pub fn LdapError.is_timeout(err: LdapError) -> bool {
+    err.ldap_code == -5i32 || err.ldap_code == 3i32
+}
+
+@derive(std.Copy, std.Eq, std.Show)
+pub enum TlsVerify {
+    Demand,
+    Allow,
+    Never,
+}
+
+priv fn tls_verify_code(v: TlsVerify) -> u32 {
+    match v {
+        .Demand => 0u32,
+        .Allow => 1u32,
+        .Never => 2u32,
+    }
+}
+
+@derive(std.Copy, std.Eq, std.Show)
+pub enum SearchScope {
+    Base,
+    OneLevel,
+    Subtree,
+}
+
+priv fn scope_code(s: SearchScope) -> u32 {
+    match s {
+        .Base => 0u32,
+        .OneLevel => 1u32,
+        .Subtree => 2u32,
+    }
+}
+
+pub struct ConnConfig {
+    pub uri: str,
+    pub network_timeout_ms: u32 = 5000u32,
+    pub op_timeout_ms: u32 = 10000u32,
+    pub tls_verify: TlsVerify = .Demand,
+    pub ca_cert_file: str = "",
+    pub label: str = "",
+}
+
+pub fn ConnConfig.new(uri: str) -> ConnConfig {
+    ConnConfig { uri: uri.clone() }
+}
+
+pub fn ConnConfig.with_network_timeout_ms(move cfg: ConnConfig, ms: u32) -> ConnConfig {
+    cfg.network_timeout_ms = ms
+    cfg
+}
+
+pub fn ConnConfig.with_op_timeout_ms(move cfg: ConnConfig, ms: u32) -> ConnConfig {
+    cfg.op_timeout_ms = ms
+    cfg
+}
+
+pub fn ConnConfig.with_tls_verify(move cfg: ConnConfig, v: TlsVerify) -> ConnConfig {
+    cfg.tls_verify = v
+    cfg
+}
+
+pub fn ConnConfig.with_ca_cert_file(move cfg: ConnConfig, path: str) -> ConnConfig {
+    cfg.ca_cert_file = path.clone()
+    cfg
+}
+
+pub fn ConnConfig.with_label(move cfg: ConnConfig, label: str) -> ConnConfig {
+    cfg.label = label.clone()
+    cfg
+}
+
+pub struct SearchRequest {
+    pub base_dn: str,
+    pub scope: SearchScope = .Subtree,
+    pub filter: str = "(objectClass=*)",
+    pub attributes: Vec<str> = [],
+    pub size_limit: u32 = 0u32,
+    pub time_limit_secs: u32 = 0u32,
+    pub label: str = "",
+}
+
+pub fn SearchRequest.new(base_dn: str, filter: str) -> SearchRequest {
+    SearchRequest { base_dn: base_dn.clone(), filter: filter.clone() }
+}
+
+pub fn SearchRequest.with_scope(move req: SearchRequest, scope: SearchScope) -> SearchRequest {
+    req.scope = scope
+    req
+}
+
+pub fn SearchRequest.with_attributes(move req: SearchRequest, move attrs: Vec<str>) -> SearchRequest {
+    req.attributes = attrs
+    req
+}
+
+pub fn SearchRequest.with_size_limit(move req: SearchRequest, limit: u32) -> SearchRequest {
+    req.size_limit = limit
+    req
+}
+
+pub fn SearchRequest.with_time_limit_secs(move req: SearchRequest, secs: u32) -> SearchRequest {
+    req.time_limit_secs = secs
+    req
+}
+
+pub fn SearchRequest.with_label(move req: SearchRequest, label: str) -> SearchRequest {
+    req.label = label.clone()
+    req
+}
+
+pub struct Attr {
+    pub name: str,
+    pub values: Vec<str>,
+}
+
+pub struct Entry {
+    pub dn: str,
+    pub attrs: Vec<Attr>,
+}
+
+pub fn ascii_lower(s: str) -> str {
+    let out = ""
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        if b >= 65u8 && b <= 90u8 {
+            out.push_byte(b + 32u8)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out
+}
+
+pub fn Entry.get(entry: Entry, name: str) -> Option<str> {
+    let target = ascii_lower(name)
+    for a in entry.attrs {
+        if ascii_lower(a.name) == target && a.values.len() > 0u64 {
+            return .Some(a.values[0u64].clone())
+        }
+    }
+    .None
+}
+
+pub fn Entry.get_all(entry: Entry, name: str) -> Vec<str> {
+    let target = ascii_lower(name)
+    let out: Vec<str> = []
+    for a in entry.attrs {
+        if ascii_lower(a.name) == target {
+            for v in a.values {
+                out.push(v.clone())
+            }
+            return out
+        }
+    }
+    out
+}
+
+priv fn bytes_to_str(buf: [u8], len: u64) -> str {
+    let n = if len < buf.len() { len } else { buf.len() }
+    let out = ""
+    for i in 0u64..n {
+        out.push_byte(buf[i])
+    }
+    out
+}
+
+priv fn make_err(op: str, label: str, rc: i32, err_buf: [u8], err_len: u64) -> LdapError needs { LdapSys } {
+    let code = LdapSys.last_err_code()
+    let final_code = if code != 0i32 { code } else { rc }
+    LdapError.with_code(op, label, final_code, bytes_to_str(err_buf, err_len))
+}
+
+priv fn make_byte_buf(cap: u64) -> Vec<u8> {
+    let v: Vec<u8> = []
+    for _i in 0u64..cap {
+        v.push(0u8)
+    }
+    v
+}
+
+priv fn pack_attrs_nul(attrs: Vec<str>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for a in attrs {
+        if a.len() == 0u64 {
+            continue
+        }
+        for i in 0u64..a.len() {
+            out.push(a.byte(i))
+        }
+        out.push(0u8)
+    }
+    out
+}
+
+pub struct Context {
+    priv raw: u64,
+}
+
+pub struct Conn {
+    priv raw: u64,
+    priv label: str,
+}
+
+pub fn Context.create(lib_path: str) -> Context needs { LdapSys } fails { LdapError } {
+    let out_ctx = 0u64
+    let err_buf = make_byte_buf(ERR_BUF_CAP)
+    let err_len = 0u64
+    let rc = LdapSys.context_create(std.bytes.of_str(lib_path), mut out_ctx, mut err_buf, mut err_len)
+    if rc != 0i32 {
+        fail make_err("context_create", "", rc, err_buf, err_len)
+    }
+    Context { raw: out_ctx }
+}
+
+pub fn Context.lib_path(ctx: Context) -> str needs { LdapSys } fails { LdapError } {
+    let cap = SMALL_BUF_CAP
+    loop {
+        let buf = make_byte_buf(cap)
+        let out_len = 0u64
+        let err_buf = make_byte_buf(ERR_BUF_CAP)
+        let err_len = 0u64
+        let rc = LdapSys.context_lib_path(ctx.raw, mut buf, mut out_len, mut err_buf, mut err_len)
+        if rc == 0i32 {
+            return bytes_to_str(buf, out_len)
+        }
+        if rc == -2i32 && out_len > cap {
+            cap = out_len
+            continue
+        }
+        fail make_err("context_lib_path", "", rc, err_buf, err_len)
+    }
+}
+
+pub fn Context.destroy(ctx: Context) needs { LdapSys } {
+    LdapSys.context_destroy(ctx.raw)
+}
+
+pub fn Context.open(
+    ctx: Context,
+    cfg: ConnConfig,
+) -> Conn needs { LdapSys, LdapObserver } fails { LdapError } {
+    let span = start_span()
+    let out_conn = 0u64
+    let err_buf = make_byte_buf(ERR_BUF_CAP)
+    let err_len = 0u64
+    let rc = LdapSys.conn_open(
+        ctx.raw,
+        std.bytes.of_str(cfg.uri),
+        cfg.network_timeout_ms,
+        cfg.op_timeout_ms,
+        tls_verify_code(cfg.tls_verify),
+        std.bytes.of_str(cfg.ca_cert_file),
+        mut out_conn,
+        mut err_buf,
+        mut err_len,
+    )
+    if rc != 0i32 {
+        let err = make_err("open", cfg.label, rc, err_buf, err_len)
+        emit_op("open", cfg.label, span, 0u64, .Some(err.ldap_code))
+        fail err
+    }
+    emit_op("open", cfg.label, span, 0u64, .None)
+    Conn { raw: out_conn, label: cfg.label.clone() }
+}
+
+pub fn Conn.start_tls(conn: Conn) needs { LdapSys, LdapObserver } fails { LdapError } {
+    let span = start_span()
+    let err_buf = make_byte_buf(ERR_BUF_CAP)
+    let err_len = 0u64
+    let rc = LdapSys.conn_start_tls(conn.raw, mut err_buf, mut err_len)
+    if rc != 0i32 {
+        let err = make_err("start_tls", conn.label, rc, err_buf, err_len)
+        emit_op("start_tls", conn.label, span, 0u64, .Some(err.ldap_code))
+        fail err
+    }
+    emit_op("start_tls", conn.label, span, 0u64, .None)
+}
+
+pub fn Conn.bind_simple(
+    conn: Conn,
+    bind_dn: str,
+    password: str,
+) needs { LdapSys, LdapObserver } fails { LdapError } {
+    let span = start_span()
+    let err_buf = make_byte_buf(ERR_BUF_CAP)
+    let err_len = 0u64
+    let rc = LdapSys.conn_bind_simple(
+        conn.raw,
+        std.bytes.of_str(bind_dn),
+        std.bytes.of_str(password),
+        mut err_buf,
+        mut err_len,
+    )
+    if rc != 0i32 {
+        let err = make_err("bind_simple", conn.label, rc, err_buf, err_len)
+        emit_op("bind_simple", conn.label, span, 0u64, .Some(err.ldap_code))
+        fail err
+    }
+    emit_op("bind_simple", conn.label, span, 0u64, .None)
+}
+
+priv fn read_entry_dn(res: u64, entry_idx: u64, label: str) -> str needs { LdapSys } fails { LdapError } {
+    let cap = SMALL_BUF_CAP
+    loop {
+        let buf = make_byte_buf(cap)
+        let out_len = 0u64
+        let err_buf = make_byte_buf(ERR_BUF_CAP)
+        let err_len = 0u64
+        let rc = LdapSys.result_entry_dn(res, entry_idx, mut buf, mut out_len, mut err_buf, mut err_len)
+        if rc == 0i32 {
+            return bytes_to_str(buf, out_len)
+        }
+        if rc == -2i32 && out_len > cap {
+            cap = out_len
+            continue
+        }
+        fail make_err("search", label, rc, err_buf, err_len)
+    }
+}
+
+priv fn read_attr_name(res: u64, entry_idx: u64, attr_idx: u64, label: str) -> str needs { LdapSys } fails { LdapError } {
+    let cap = 64u64
+    loop {
+        let buf = make_byte_buf(cap)
+        let out_len = 0u64
+        let err_buf = make_byte_buf(ERR_BUF_CAP)
+        let err_len = 0u64
+        let rc = LdapSys.result_entry_attr_name(
+            res, entry_idx, attr_idx, mut buf, mut out_len, mut err_buf, mut err_len,
+        )
+        if rc == 0i32 {
+            return bytes_to_str(buf, out_len)
+        }
+        if rc == -2i32 && out_len > cap {
+            cap = out_len
+            continue
+        }
+        fail make_err("search", label, rc, err_buf, err_len)
+    }
+}
+
+priv fn read_attr_val(
+    res: u64,
+    entry_idx: u64,
+    attr_idx: u64,
+    val_idx: u64,
+    label: str,
+) -> str needs { LdapSys } fails { LdapError } {
+    let cap = SMALL_BUF_CAP
+    loop {
+        let buf = make_byte_buf(cap)
+        let out_len = 0u64
+        let err_buf = make_byte_buf(ERR_BUF_CAP)
+        let err_len = 0u64
+        let rc = LdapSys.result_entry_attr_val(
+            res, entry_idx, attr_idx, val_idx, mut buf, mut out_len, mut err_buf, mut err_len,
+        )
+        if rc == 0i32 {
+            return bytes_to_str(buf, out_len)
+        }
+        if rc == -2i32 && out_len > cap {
+            cap = out_len
+            continue
+        }
+        fail make_err("search", label, rc, err_buf, err_len)
+    }
+}
+
+pub fn Conn.search(
+    conn: Conn,
+    req: SearchRequest,
+) -> Vec<Entry> needs { LdapSys, LdapObserver } fails { LdapError } {
+    let label = if req.label.len() > 0u64 { req.label } else { conn.label }
+    let span = start_span()
+    let attrs_buf = pack_attrs_nul(req.attributes)
+    let out_res = 0u64
+    let entry_count = 0u64
+    let err_buf = make_byte_buf(ERR_BUF_CAP)
+    let err_len = 0u64
+    let rc = LdapSys.conn_search(
+        conn.raw,
+        std.bytes.of_str(req.base_dn),
+        scope_code(req.scope),
+        std.bytes.of_str(req.filter),
+        attrs_buf,
+        req.size_limit,
+        req.time_limit_secs,
+        mut out_res,
+        mut entry_count,
+        mut err_buf,
+        mut err_len,
+    )
+    if rc != 0i32 {
+        let err = make_err("search", label, rc, err_buf, err_len)
+        emit_op("search", label, span, 0u64, .Some(err.ldap_code))
+        fail err
+    }
+    defer LdapSys.result_free(out_res)
+
+    let entries: Vec<Entry> = []
+    for ei in 0u64..entry_count {
+        let dn = read_entry_dn(out_res, ei, label)?
+        let attr_count = 0u64
+        let aerr_buf = make_byte_buf(ERR_BUF_CAP)
+        let aerr_len = 0u64
+        let arc = LdapSys.result_entry_attr_count(out_res, ei, mut attr_count, mut aerr_buf, mut aerr_len)
+        if arc != 0i32 {
+            let err = make_err("search", label, arc, aerr_buf, aerr_len)
+            emit_op("search", label, span, 0u64, .Some(err.ldap_code))
+            fail err
+        }
+
+        let attrs: Vec<Attr> = []
+        for ai in 0u64..attr_count {
+            let name = read_attr_name(out_res, ei, ai, label)?
+            let val_count = 0u64
+            let verr_buf = make_byte_buf(ERR_BUF_CAP)
+            let verr_len = 0u64
+            let vrc = LdapSys.result_entry_attr_val_count(
+                out_res, ei, ai, mut val_count, mut verr_buf, mut verr_len,
+            )
+            if vrc != 0i32 {
+                let err = make_err("search", label, vrc, verr_buf, verr_len)
+                emit_op("search", label, span, 0u64, .Some(err.ldap_code))
+                fail err
+            }
+            let values: Vec<str> = []
+            for vi in 0u64..val_count {
+                values.push(read_attr_val(out_res, ei, ai, vi, label)?)
+            }
+            attrs.push(Attr { name, values })
+        }
+        entries.push(Entry { dn, attrs })
+    }
+
+    emit_op("search", label, span, entry_count, .None)
+    entries
+}
+
+pub fn Conn.unbind(conn: Conn) needs { LdapSys, LdapObserver } {
+    let span = start_span()
+    LdapSys.conn_unbind(conn.raw)
+    emit_op("unbind", conn.label, span, 0u64, .None)
+}
+
+/// Opens a connection, optionally upgrades with StartTLS, performs a simple bind,
+/// and always unbinds before returning.
+pub fn Context.authenticate(
+    ctx: Context,
+    cfg: ConnConfig,
+    bind_dn: str,
+    password: str,
+    use_starttls: bool,
+) needs { LdapSys, LdapObserver } fails { LdapError } {
+    let conn = ctx.open(cfg)?
+    defer conn.unbind()
+    if use_starttls {
+        conn.start_tls()?
+    }
+    conn.bind_simple(bind_dn, password)?
+}
+
+priv fn hex_digit(v: u8) -> u8 {
+    if v < 10u8 { 48u8 + v } else { 55u8 + v }
+}
+
+priv fn push_hex_escape(mut out: str, b: u8) {
+    out.push_byte(92u8) // '\'
+    out.push_byte(hex_digit((b >> 4u8) & 0x0fu8))
+    out.push_byte(hex_digit(b & 0x0fu8))
+}
+
+/// RFC 4515 §3 LDAP search filter value escaping.
+pub fn escape_filter_value(input: str) -> str {
+    let out = ""
+    for i in 0u64..input.len() {
+        let b = input.byte(i)
+        if b == 92u8 || b == 42u8 || b == 40u8 || b == 41u8 || b < 0x20u8 || b == 0x7fu8 {
+            push_hex_escape(mut out, b)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out
+}
+
+/// RFC 4514 §2.4 LDAP distinguished name attribute value escaping.
+pub fn escape_dn_value(input: str) -> str {
+    let len = input.len()
+    let out = ""
+    for i in 0u64..len {
+        let b = input.byte(i)
+        let is_leading = i == 0u64 && (b == 32u8 || b == 35u8)
+        let is_trailing = i + 1u64 == len && b == 32u8
+        let is_special = b == 34u8 || b == 43u8 || b == 44u8 || b == 59u8
+            || b == 60u8 || b == 62u8 || b == 92u8
+        if is_leading || is_trailing || is_special {
+            out.push_byte(92u8)
+            out.push_byte(b)
+        } else if b < 0x20u8 {
+            push_hex_escape(mut out, b)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out
+}
+
+test "escape_filter_value escapes RFC 4515 metacharacters" {
+    assert escape_filter_value("alice") == "alice"
+    assert escape_filter_value("*)(uid=*))(|(uid=*") == "\\2A\\29\\28uid=\\2A\\29\\29\\28|\\28uid=\\2A"
+    assert escape_filter_value("a\\b") == "a\\5Cb"
+}
+
+test "escape_dn_value escapes RFC 4514 specials and boundary spaces" {
+    assert escape_dn_value("Alice Smith") == "Alice Smith"
+    assert escape_dn_value(" Alice ") == "\\ Alice\\ "
+    assert escape_dn_value("#admin,dc=example") == "\\#admin\\,dc=example"
+    assert escape_dn_value("a+b;c<d>e\"f\\g") == "a\\+b\\;c\\<d\\>e\\\"f\\\\g"
+}
+
+test "LdapError helpers classify common LDAP codes" {
+    assert LdapError.with_code("bind_simple", "ad", 49i32, "bad creds").is_invalid_credentials()
+    assert LdapError.with_code("search", "", 32i32, "missing").is_no_such_object()
+    assert LdapError.with_code("open", "", -1i32, "down").is_server_down()
+    assert LdapError.with_code("search", "", 3i32, "timeout").is_timeout()
+    assert LdapError.with_code("bind_simple", "ad", 49i32, "bad creds").format() == "bind_simple[ad] (LDAP 49): bad creds"
+}

@@ -1,0 +1,19 @@
+Package {
+    name: "blood_ldap"
+    version: "0.1.0"
+    src: "src"
+    ffi: Ffi {
+        symbols: ["blood_ldap_*"]
+        macos: Link {
+            c_sources: ["csrc/blood_ldap.c"]
+            include_dirs: ["csrc"]
+            c_flags: ["-std=c11", "-O2", "-Wno-unused-parameter"]
+        }
+        linux: Link {
+            c_sources: ["csrc/blood_ldap.c"]
+            include_dirs: ["csrc"]
+            c_flags: ["-std=c11", "-O2", "-Wno-unused-parameter"]
+            libs: ["dl", "pthread"]
+        }
+    }
+}

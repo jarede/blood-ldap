@@ -1,0 +1,176 @@
+namespace blood_ldap
+
+priv layer LdapObserver.Capture(log: view std.sync.Mutex<Vec<LdapEvent>>): LdapObserver {
+    pub fn on_event(ev: LdapEvent) {
+        log.with { mut events => events.push(ev.clone()) }
+    }
+}
+
+test "offline: rejects empty bind DN and empty password" {
+    provide { LdapSys, LdapObserver.Noop } {
+        let ctx = Context.create("")?
+        defer ctx.destroy()
+        assert ctx.lib_path()? == "fake://libldap"
+
+        let conn = ctx.open(ConnConfig.new("ldap://dir.example.org:389"))?
+        defer conn.unbind()
+
+        let empty_pw = try {
+            conn.bind_simple("cn=alice,dc=example,dc=org", "")?
+            false
+        } catch {
+            _e => true,
+        }
+        assert empty_pw
+
+        let empty_dn = try {
+            conn.bind_simple("", "secret")?
+            false
+        } catch {
+            _e => true,
+        }
+        assert empty_dn
+    }
+}
+
+test "offline: bind_simple success and invalid credentials" {
+    let log = std.sync.Mutex.new(Vec.new<LdapEvent>())
+    let failed_code = try {
+        provide { LdapSys, LdapObserver.Capture(log) } {
+            let ctx = Context.create("custom-fake")?
+            defer ctx.destroy()
+            assert ctx.lib_path()? == "custom-fake"
+
+            let conn = ctx.open(ConnConfig.new("ldap://dir.example.org:389").with_label("auth"))?
+            defer conn.unbind()
+
+            conn.bind_simple("cn=alice,dc=example,dc=org", "s3cret")?
+
+            let code = try {
+                conn.bind_simple("cn=alice,dc=example,dc=org", "wrong")?
+                0i32
+            } catch {
+                err => {
+                    assert err.is_invalid_credentials()
+                    err.ldap_code
+                },
+            }
+            code
+        }
+    } catch {
+        err => {
+            let _ = std.sync.Mutex.into_inner(move log)
+            fail err
+        },
+    }
+    let events = std.sync.Mutex.into_inner(move log)
+    assert failed_code == 49i32
+    assert events.len() == 4u64
+    assert events[0u64].op == "open"
+    assert !events[0u64].failed
+    assert events[1u64].op == "bind_simple"
+    assert !events[1u64].failed
+    assert events[2u64].op == "bind_simple"
+    assert events[2u64].failed
+    assert events[2u64].ldap_code == 49i32
+    assert events[3u64].op == "unbind"
+}
+
+test "offline: start_tls success and failure" {
+    provide { LdapSys, LdapObserver.Noop } {
+        let ctx = Context.create("")?
+        defer ctx.destroy()
+
+        ctx.authenticate(
+            ConnConfig.new("ldap://dir.example.org:389"),
+            "cn=alice,dc=example,dc=org",
+            "s3cret",
+            true,
+        )?
+
+        let tls_failed = try {
+            ctx.authenticate(
+                ConnConfig.new("ldap://fail-tls.example.org:389"),
+                "cn=alice,dc=example,dc=org",
+                "s3cret",
+                true,
+            )?
+            false
+        } catch {
+            _e => true,
+        }
+        assert tls_failed
+    }
+}
+
+test "offline: search returns entries, multi-valued attrs, and resizes long values" {
+    let log = std.sync.Mutex.new(Vec.new<LdapEvent>())
+    try {
+        provide { LdapSys, LdapObserver.Capture(log) } {
+            let ctx = Context.create("")?
+            defer ctx.destroy()
+            let conn = ctx.open(ConnConfig.new("ldaps://dir.example.org:636"))?
+            defer conn.unbind()
+
+            let entries = conn.search(
+                SearchRequest.new("dc=example,dc=org", "(objectClass=person)")
+                    .with_scope(.Subtree)
+                    .with_attributes(["cn", "memberOf", "description"])
+                    .with_label("lookup"),
+            )?
+            assert entries.len() == 2u64
+            assert entries[0u64].dn == "uid=alice,ou=people,dc=example,dc=org"
+            assert entries[0u64].get("CN") == .Some("Alice Example")
+            let groups = entries[0u64].get_all("memberof")
+            assert groups.len() == 2u64
+            assert groups[0u64] == "cn=admins,ou=groups,dc=example,dc=org"
+            assert groups[1u64] == "cn=devs,ou=groups,dc=example,dc=org"
+            match entries[0u64].get("description") {
+                .Some(desc) => assert desc.len() == 399u64,
+                .None => assert false,
+            }
+            assert entries[1u64].get("mail") == .Some("bob@example.org")
+
+            let empty = conn.search(SearchRequest.new("ou=empty,dc=example,dc=org", "(objectClass=*)"))?
+            assert empty.len() == 0u64
+
+            let missing = try {
+                let _ = conn.search(SearchRequest.new("ou=missing,dc=example,dc=org", "(objectClass=*)"))?
+                0i32
+            } catch {
+                err => {
+                    assert err.is_no_such_object()
+                    err.ldap_code
+                },
+            }
+            assert missing == 32i32
+        }
+    } catch {
+        err => {
+            let _ = std.sync.Mutex.into_inner(move log)
+            fail err
+        },
+    }
+
+    let events = std.sync.Mutex.into_inner(move log)
+    assert events[1u64].op == "search"
+    assert events[1u64].entries_returned == 2u64
+    assert events[1u64].label == "lookup"
+    assert events[3u64].op == "search"
+    assert events[3u64].failed
+    assert events[3u64].ldap_code == 32i32
+}
+
+test "offline: open failure reports server down" {
+    provide { LdapSys, LdapObserver.Noop } {
+        let ctx = Context.create("")?
+        defer ctx.destroy()
+        let down = try {
+            let _ = ctx.open(ConnConfig.new("ldap://fail-open.example.org:389"))?
+            false
+        } catch {
+            err => err.is_server_down(),
+        }
+        assert down
+    }
+}
